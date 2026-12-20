@@ -85,6 +85,7 @@ async function getStats(req, res) {
     req.user.role === "Member"
       ? Task.find(taskQuery)
           .populate("meeting", "title date startsAt status")
+          .populate("completedBy", "name email")
           .sort({ createdAt: -1 })
           .limit(8)
       : Promise.resolve([]),

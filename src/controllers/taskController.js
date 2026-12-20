@@ -11,6 +11,32 @@ function isValidObjectId(id) {
   return mongoose.Types.ObjectId.isValid(id);
 }
 
+function sanitizeProofLinks(rawLinks) {
+  if (rawLinks === undefined) return { links: undefined };
+  if (!Array.isArray(rawLinks)) {
+    return { error: "Proof links must be a list of URLs." };
+  }
+  const links = [];
+  for (const item of rawLinks.slice(0, 5)) {
+    const rawUrl = typeof item === "string" ? item.trim() : String(item?.url || "").trim();
+    if (!rawUrl) continue;
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return { error: `Invalid proof URL: ${rawUrl}. Include https:// or http://.` };
+    }
+    if (!["http:", "https:"].includes(parsed.protocol)) {
+      return { error: `Proof link must start with http:// or https:// (${rawUrl}).` };
+    }
+    const rawLabel = typeof item === "object" && item?.label
+      ? String(item.label).trim().slice(0, 80)
+      : parsed.hostname.replace(/^www\./, "");
+    links.push({ label: rawLabel, url: parsed.toString().slice(0, 500) });
+  }
+  return { links };
+}
+
 function normalizeStatus(status) {
   if (!status) return "todo";
   if (status === "done" || status === "Done") return "done";
@@ -219,6 +245,7 @@ async function listTasks(req, res) {
   const tasks = await Task.find(query)
     .populate("meeting", "title date startsAt status attendees")
     .populate("owner", "name email")
+    .populate("completedBy", "name email")
     .populate("workspace", "name")
     .sort({ createdAt: -1 });
 
@@ -323,8 +350,11 @@ async function updateTask(req, res) {
   if (!isHost && !isAssignedMember) {
     return res.status(403).json({ message: "You cannot update this task." });
   }
-  if (!isHost && Object.keys(req.body).some((key) => key !== "status")) {
-    return res.status(403).json({ message: "Members can only update task completion status." });
+  const memberAllowedKeys = ["status", "completionNote", "proofLinks"];
+  if (!isHost && Object.keys(req.body).some((key) => !memberAllowedKeys.includes(key))) {
+    return res.status(403).json({
+      message: "Members can only mark tasks completed and submit proof links or notes.",
+    });
   }
 
   const {
@@ -337,6 +367,8 @@ async function updateTask(req, res) {
     sourceTimestamp,
     priority,
     status,
+    completionNote,
+    proofLinks,
   } = req.body;
 
   if (text !== undefined || name !== undefined) {
@@ -376,16 +408,45 @@ async function updateTask(req, res) {
     }
     task.priority = priority;
   }
+  if (completionNote !== undefined) {
+    if (typeof completionNote !== "string" || completionNote.length > 1000) {
+      return res.status(400).json({ message: "Completion note must be 1,000 characters or fewer." });
+    }
+    task.completionNote = completionNote.trim();
+  }
+  if (proofLinks !== undefined) {
+    const sanitizedLinks = sanitizeProofLinks(proofLinks);
+    if (sanitizedLinks.error) {
+      return res.status(400).json({ message: sanitizedLinks.error });
+    }
+    task.proofLinks = sanitizedLinks.links;
+  }
   if (status !== undefined) {
     if (!ALL_STATUSES.includes(status)) {
       return res.status(400).json({ message: "Choose a valid task status." });
     }
-    task.status = normalizeStatus(status);
+    const nextStatus = normalizeStatus(status);
+    if (nextStatus === "done") {
+      const hasNote = Boolean((task.completionNote || "").trim().length >= 5);
+      const hasLink = Boolean(task.proofLinks && task.proofLinks.length > 0);
+      if (!hasNote && !hasLink) {
+        return res.status(400).json({
+          message: "Add a proof link (e.g., GitHub/Drive/Figma URL) or a short completion note before marking this task completed.",
+        });
+      }
+      task.completedAt = new Date();
+      task.completedBy = req.user.id;
+    } else {
+      task.completedAt = null;
+      task.completedBy = null;
+    }
+    task.status = nextStatus;
   }
 
   await task.save();
   await task.populate([
     { path: "owner", select: "name email" },
+    { path: "completedBy", select: "name email" },
     { path: "meeting", select: "title date startsAt status attendees" },
   ]);
   return res.json({ task });

@@ -1,5 +1,13 @@
 const mongoose = require("mongoose");
 
+const proofLinkSchema = new mongoose.Schema(
+  {
+    label: { type: String, trim: true, maxlength: 80, default: "" },
+    url: { type: String, required: true, trim: true, maxlength: 500 },
+  },
+  { _id: false },
+);
+
 const taskSchema = new mongoose.Schema(
   {
     meeting: {
@@ -31,6 +39,11 @@ const taskSchema = new mongoose.Schema(
       index: true,
     },
     sourceTimestamp: { type: String, trim: true, maxlength: 40, default: null },
+    // Proof of completion submitted when marking a task done
+    completionNote: { type: String, trim: true, maxlength: 1000, default: "" },
+    proofLinks: { type: [proofLinkSchema], default: [] },
+    completedAt: { type: Date, default: null },
+    completedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     // Backward-compatibility fields for existing workspace/Kanban routes
     name: { type: String, trim: true, maxlength: 500, default: "" },
     workspace: {
