@@ -18,7 +18,10 @@ const {
 const {
   listWorkspaces,
   createWorkspace,
+  updateWorkspace,
   addWorkspaceMember,
+  updateWorkspaceMemberRole,
+  removeWorkspaceMember,
 } = require("./controllers/workspaceController");
 const {
   listMeetings,
@@ -129,10 +132,21 @@ routes.patch("/users/:userId/password", requireRoles("Admin"), asyncHandler(rese
 // Workspaces
 routes.get("/workspaces", asyncHandler(listWorkspaces));
 routes.post("/workspaces", requireRoles("Admin"), asyncHandler(createWorkspace));
+routes.patch("/workspaces/:workspaceId", requireRoles("Admin"), asyncHandler(updateWorkspace));
 routes.post(
   "/workspaces/:workspaceId/members",
   requireRoles("Admin"),
   asyncHandler(addWorkspaceMember),
+);
+routes.patch(
+  "/workspaces/:workspaceId/members/:userId",
+  requireRoles("Admin"),
+  asyncHandler(updateWorkspaceMemberRole),
+);
+routes.delete(
+  "/workspaces/:workspaceId/members/:userId",
+  requireRoles("Admin"),
+  asyncHandler(removeWorkspaceMember),
 );
 
 // Meetings (Members get read-only access to meetings they attend)
