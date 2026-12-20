@@ -5,7 +5,7 @@ const Workspace = require("../models/Workspace");
 const { findAccessibleMeeting, canManageMeeting } = require("./meetingController");
 
 const PRIORITIES = ["High", "Medium", "Low"];
-const ALL_STATUSES = ["todo", "done", "To Do", "In Progress", "Review", "Done"];
+const ALL_STATUSES = ["todo", "in_review", "done", "To Do", "In Progress", "Review", "Done"];
 
 function isValidObjectId(id) {
   return mongoose.Types.ObjectId.isValid(id);
@@ -40,8 +40,15 @@ function sanitizeProofLinks(rawLinks) {
 function normalizeStatus(status) {
   if (!status) return "todo";
   if (status === "done" || status === "Done") return "done";
+  if (status === "in_review" || status === "Review") return "in_review";
   if (status === "todo" || status === "To Do") return "todo";
   return status;
+}
+
+function hasValidProof(task) {
+  const hasNote = Boolean((task.completionNote || "").trim().length >= 5);
+  const hasLink = Boolean(task.proofLinks && task.proofLinks.length > 0);
+  return hasNote || hasLink;
 }
 
 function resolveAssigneeFromMeeting(meeting, assigneeEmail, assigneeName) {
@@ -196,7 +203,8 @@ async function listTasks(req, res) {
 
   if (req.query.status) {
     const s = String(req.query.status).trim().toLowerCase();
-    if (s === "todo") query.status = { $in: ["todo", "To Do", "In Progress", "Review"] };
+    if (s === "todo") query.status = { $in: ["todo", "To Do", "In Progress"] };
+    else if (s === "in_review") query.status = { $in: ["in_review", "Review"] };
     else if (s === "done") query.status = { $in: ["done", "Done"] };
     else if (ALL_STATUSES.includes(req.query.status)) query.status = req.query.status;
   }
@@ -245,6 +253,8 @@ async function listTasks(req, res) {
   const tasks = await Task.find(query)
     .populate("meeting", "title date startsAt status attendees")
     .populate("owner", "name email")
+    .populate("submittedBy", "name email")
+    .populate("reviewedBy", "name email")
     .populate("completedBy", "name email")
     .populate("workspace", "name")
     .sort({ createdAt: -1 });
@@ -369,6 +379,7 @@ async function updateTask(req, res) {
     status,
     completionNote,
     proofLinks,
+    reviewNote,
   } = req.body;
 
   if (text !== undefined || name !== undefined) {
@@ -421,31 +432,74 @@ async function updateTask(req, res) {
     }
     task.proofLinks = sanitizedLinks.links;
   }
+  if (reviewNote !== undefined) {
+    if (!isHost) {
+      return res.status(403).json({ message: "Only managers or admins can add review feedback." });
+    }
+    if (typeof reviewNote !== "string" || reviewNote.length > 500) {
+      return res.status(400).json({ message: "Review note must be 500 characters or fewer." });
+    }
+    task.reviewNote = reviewNote.trim();
+  }
   if (status !== undefined) {
     if (!ALL_STATUSES.includes(status)) {
       return res.status(400).json({ message: "Choose a valid task status." });
     }
     const nextStatus = normalizeStatus(status);
-    if (nextStatus === "done") {
-      const hasNote = Boolean((task.completionNote || "").trim().length >= 5);
-      const hasLink = Boolean(task.proofLinks && task.proofLinks.length > 0);
-      if (!hasNote && !hasLink) {
+    const currentStatus = normalizeStatus(task.status);
+
+    // Members cannot mark tasks as done directly or modify approved tasks
+    if (!isHost && nextStatus === "done") {
+      return res.status(403).json({
+        message: "Only the manager or admin can approve and mark a task as done. Submit proof for review instead.",
+      });
+    }
+    if (!isHost && currentStatus === "done") {
+      return res.status(403).json({
+        message: "This task is already approved and completed. Ask a manager or admin to reopen it.",
+      });
+    }
+
+    if (nextStatus === "in_review") {
+      if (!hasValidProof(task)) {
         return res.status(400).json({
-          message: "Add a proof link (e.g., GitHub/Drive/Figma URL) or a short completion note before marking this task completed.",
+          message: "Add a proof link (e.g., GitHub/Drive/Figma URL) or a short completion note before submitting for review.",
+        });
+      }
+      task.submittedAt = new Date();
+      task.submittedBy = req.user.id;
+      task.reviewNote = "";
+    } else if (nextStatus === "done") {
+      if (!hasValidProof(task)) {
+        return res.status(400).json({
+          message: "Add a proof link or a short completion note before marking this task completed.",
         });
       }
       task.completedAt = new Date();
       task.completedBy = req.user.id;
+      task.reviewedAt = new Date();
+      task.reviewedBy = req.user.id;
+      task.reviewNote = "";
     } else {
       task.completedAt = null;
       task.completedBy = null;
+      if (isHost && currentStatus === "in_review") {
+        task.reviewedAt = new Date();
+        task.reviewedBy = req.user.id;
+      }
     }
     task.status = nextStatus;
+  } else if (!isHost && normalizeStatus(task.status) === "done") {
+    return res.status(403).json({
+      message: "This task is already approved and completed.",
+    });
   }
 
   await task.save();
   await task.populate([
     { path: "owner", select: "name email" },
+    { path: "submittedBy", select: "name email" },
+    { path: "reviewedBy", select: "name email" },
     { path: "completedBy", select: "name email" },
     { path: "meeting", select: "title date startsAt status attendees" },
   ]);

@@ -50,6 +50,7 @@ async function getStats(req, res) {
   const [
     totalTasks,
     openTasks,
+    inReviewTasks,
     completedTasks,
     unassignedTasks,
     recentMeetings,
@@ -59,6 +60,7 @@ async function getStats(req, res) {
   ] = await Promise.all([
     Task.countDocuments(taskQuery),
     Task.countDocuments({ ...taskQuery, status: { $nin: ["done", "Done"] } }),
+    Task.countDocuments({ ...taskQuery, status: { $in: ["in_review", "Review"] } }),
     Task.countDocuments({ ...taskQuery, status: { $in: ["done", "Done"] } }),
     req.user.role === "Member"
       ? Promise.resolve(0)
@@ -85,6 +87,8 @@ async function getStats(req, res) {
     req.user.role === "Member"
       ? Task.find(taskQuery)
           .populate("meeting", "title date startsAt status")
+          .populate("submittedBy", "name email")
+          .populate("reviewedBy", "name email")
           .populate("completedBy", "name email")
           .sort({ createdAt: -1 })
           .limit(8)
@@ -134,6 +138,7 @@ async function getStats(req, res) {
       scheduled: statusCounts.scheduled,
       totalTasks,
       openTasks,
+      inReviewTasks,
       completedTasks,
       unassignedTasks,
       workspaces: workspaceCount,
