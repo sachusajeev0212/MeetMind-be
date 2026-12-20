@@ -1,0 +1,123 @@
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const User = require("../models/User");
+
+function publicUser(user) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    role: user.role,
+    jobTitle: user.jobTitle,
+    phone: user.phone,
+    notifications: user.notifications,
+  };
+}
+
+function issueToken(user) {
+  return jwt.sign({ sub: user.id }, process.env.JWT_SECRET, {
+    expiresIn: process.env.JWT_EXPIRES_IN || "12h",
+  });
+}
+
+function validEmail(value) {
+  return typeof value === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+async function register(req, res) {
+  const { name, email, password } = req.body;
+  if (
+    typeof name !== "string" ||
+    name.trim().length < 2 ||
+    name.trim().length > 100 ||
+    !validEmail(email) ||
+    typeof password !== "string" ||
+    password.length < 10 ||
+    password.length > 128
+  ) {
+    return res.status(400).json({
+      message: "Enter a valid name and email, and a password of at least 10 characters.",
+    });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  const existingUser = await User.exists({ email: normalizedEmail });
+  if (existingUser) {
+    return res.status(409).json({ message: "An account with that email already exists." });
+  }
+
+  const passwordHash = await bcrypt.hash(password, 12);
+  const user = await User.create({
+    name: name.trim(),
+    email: normalizedEmail,
+    passwordHash,
+    role: "Member",
+  });
+
+  return res.status(201).json({
+    user: publicUser(user),
+    token: issueToken(user),
+  });
+}
+
+async function login(req, res) {
+  const { email, password, expectedRole } = req.body;
+  if (!validEmail(email) || typeof password !== "string") {
+    return res.status(400).json({ message: "Enter a valid email and password." });
+  }
+  if (
+    expectedRole !== undefined &&
+    !["Admin", "Manager", "Member"].includes(expectedRole)
+  ) {
+    return res.status(400).json({ message: "Invalid login portal role." });
+  }
+
+  const user = await User.findOne({ email: email.trim().toLowerCase() }).select("+passwordHash");
+  if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    return res.status(401).json({ message: "Email or password is incorrect." });
+  }
+  if (expectedRole && user.role !== expectedRole) {
+    return res.status(403).json({
+      message: `This account is registered as a ${user.role}. Please use the ${user.role} login portal.`,
+    });
+  }
+
+  return res.json({ user: publicUser(user), token: issueToken(user) });
+}
+
+function currentUser(req, res) {
+  return res.json({ user: publicUser(req.user) });
+}
+
+async function updateCurrentUser(req, res) {
+  const { name, jobTitle, phone, notifications } = req.body;
+  if (!Object.keys(req.body).length) {
+    return res.status(400).json({ message: "Provide at least one profile field to update." });
+  }
+  if (
+    (name !== undefined && (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 100)) ||
+    (jobTitle !== undefined && (typeof jobTitle !== "string" || jobTitle.length > 100)) ||
+    (phone !== undefined && (typeof phone !== "string" || phone.length > 40)) ||
+    (notifications !== undefined &&
+      (!notifications ||
+        typeof notifications !== "object" ||
+        Array.isArray(notifications) ||
+        Object.values(notifications).some((value) => typeof value !== "boolean") ||
+        Object.keys(notifications).some(
+          (key) => !["meetingSummaries", "taskDeadlines", "workspaceInvites"].includes(key),
+        )))
+  ) {
+    return res.status(400).json({ message: "Enter valid profile details." });
+  }
+
+  if (name !== undefined) req.user.name = name.trim();
+  if (jobTitle !== undefined) req.user.jobTitle = jobTitle.trim();
+  if (phone !== undefined) req.user.phone = phone.trim();
+  if (notifications !== undefined) {
+    req.user.notifications = { ...req.user.notifications, ...notifications };
+  }
+  await req.user.save();
+  return res.json({ user: publicUser(req.user) });
+}
+
+module.exports = { register, login, currentUser, updateCurrentUser, publicUser };

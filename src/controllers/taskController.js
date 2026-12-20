@@ -1,0 +1,423 @@
+const mongoose = require("mongoose");
+const Meeting = require("../models/Meeting");
+const Task = require("../models/Task");
+const Workspace = require("../models/Workspace");
+const { findAccessibleMeeting, canManageMeeting } = require("./meetingController");
+
+const PRIORITIES = ["High", "Medium", "Low"];
+const ALL_STATUSES = ["todo", "done", "To Do", "In Progress", "Review", "Done"];
+
+function isValidObjectId(id) {
+  return mongoose.Types.ObjectId.isValid(id);
+}
+
+function normalizeStatus(status) {
+  if (!status) return "todo";
+  if (status === "done" || status === "Done") return "done";
+  if (status === "todo" || status === "To Do") return "todo";
+  return status;
+}
+
+function resolveAssigneeFromMeeting(meeting, assigneeEmail, assigneeName) {
+  const attendees = meeting?.attendees || [];
+  if (assigneeEmail) {
+    const lowerEmail = String(assigneeEmail).trim().toLowerCase();
+    const found = attendees.find((a) => a.email.toLowerCase() === lowerEmail);
+    if (found) {
+      return { assigneeName: found.name, assigneeEmail: found.email };
+    }
+    return {
+      assigneeName: (assigneeName || lowerEmail).trim() || "unassigned",
+      assigneeEmail: lowerEmail,
+    };
+  }
+  if (assigneeName && assigneeName.trim().toLowerCase() !== "unassigned") {
+    const lowerName = assigneeName.trim().toLowerCase();
+    const found = attendees.find((a) => a.name.toLowerCase() === lowerName);
+    if (found) {
+      return { assigneeName: found.name, assigneeEmail: found.email };
+    }
+    return { assigneeName: assigneeName.trim(), assigneeEmail: null };
+  }
+  return { assigneeName: "unassigned", assigneeEmail: null };
+}
+
+async function getAccessibleMeetingIds(user) {
+  const ownerQuery = [{ owner: user.id }, { createdBy: user.id }];
+  if (user.role === "Admin") {
+    const meetings = await Meeting.find({}).select("_id");
+    return meetings.map((m) => m._id);
+  }
+  const workspaces = await Workspace.find({ "members.user": user.id }).select("_id");
+  const workspaceIds = workspaces.map((w) => w._id);
+  const userEmail = (user.email || "").trim().toLowerCase();
+  const attendeeQuery = userEmail ? [{ "attendees.email": userEmail }] : [];
+  const clauses = [...ownerQuery, ...attendeeQuery];
+  const query = workspaceIds.length
+    ? { $or: [...clauses, { workspace: { $in: workspaceIds } }] }
+    : { $or: clauses };
+  const meetings = await Meeting.find(query).select("_id");
+  return meetings.map((m) => m._id);
+}
+
+async function listMeetingTasks(req, res) {
+  const result = await findAccessibleMeeting(req.params.meetingId, req.user);
+  if (result.error) {
+    return res.status(result.error.status).json({ message: result.error.message });
+  }
+  const userEmail = (req.user.email || "").trim().toLowerCase();
+  const query =
+    req.user.role === "Member"
+      ? {
+          meeting: result.meeting._id,
+          $or: [
+            ...(userEmail ? [{ assigneeEmail: userEmail }] : []),
+            { owner: req.user.id },
+          ],
+        }
+      : { meeting: result.meeting._id };
+  const tasks = await Task.find(query).sort({ createdAt: 1 });
+  return res.json({ tasks });
+}
+
+async function createMeetingTask(req, res) {
+  const result = await findAccessibleMeeting(req.params.meetingId, req.user);
+  if (result.error) {
+    return res.status(result.error.status).json({ message: result.error.message });
+  }
+  const { meeting } = result;
+  if (!canManageMeeting(meeting, req.user)) {
+    return res.status(403).json({ message: "Only the meeting host can add tasks." });
+  }
+
+  const rawText = req.body.text ?? req.body.name;
+  if (typeof rawText !== "string" || !rawText.trim() || rawText.trim().length > 500) {
+    return res.status(400).json({ message: "Enter a task description (1–500 characters)." });
+  }
+
+  const status = req.body.status && ALL_STATUSES.includes(req.body.status)
+    ? normalizeStatus(req.body.status)
+    : "todo";
+  const assignee = resolveAssigneeFromMeeting(
+    meeting,
+    req.body.assigneeEmail,
+    req.body.assigneeName,
+  );
+  const due = typeof req.body.due === "string" && req.body.due.trim()
+    ? req.body.due.trim().slice(0, 100)
+    : null;
+  const sourceTimestamp = typeof req.body.sourceTimestamp === "string" && req.body.sourceTimestamp.trim()
+    ? req.body.sourceTimestamp.trim().slice(0, 40)
+    : null;
+
+  const priority = req.body.priority && PRIORITIES.includes(req.body.priority)
+    ? req.body.priority
+    : "Medium";
+
+  const task = await Task.create({
+    meeting: meeting._id,
+    host: meeting.owner || meeting.createdBy || req.user.id,
+    workspace: meeting.workspace || null,
+    createdBy: req.user.id,
+    text: rawText.trim(),
+    name: rawText.trim(),
+    assigneeName: assignee.assigneeName,
+    assigneeEmail: assignee.assigneeEmail,
+    due,
+    sourceTimestamp,
+    priority,
+    status,
+  });
+
+  await task.populate("meeting", "title date startsAt status attendees");
+  return res.status(201).json({ task });
+}
+
+async function listTasks(req, res) {
+  const meetingIds = await getAccessibleMeetingIds(req.user);
+  const userEmail = (req.user.email || "").trim().toLowerCase();
+
+  let query;
+  if (req.user.role === "Admin") {
+    query = {};
+  } else if (req.user.role === "Member") {
+    query = {
+      $or: [
+        ...(userEmail ? [{ assigneeEmail: userEmail }] : []),
+        { owner: req.user.id },
+      ],
+    };
+  } else {
+    query = {
+      $or: [
+        { host: req.user.id },
+        { createdBy: req.user.id },
+        { owner: req.user.id },
+        ...(meetingIds.length ? [{ meeting: { $in: meetingIds } }] : []),
+      ],
+    };
+  }
+
+  if (req.query.meetingId) {
+    if (!isValidObjectId(req.query.meetingId)) {
+      return res.json({ tasks: [] });
+    }
+    if (!meetingIds.some((id) => String(id) === String(req.query.meetingId))) {
+      return res.json({ tasks: [] });
+    }
+    query.$and = [...(query.$and || []), { meeting: req.query.meetingId }];
+  }
+
+  if (req.query.status) {
+    const s = String(req.query.status).trim().toLowerCase();
+    if (s === "todo") query.status = { $in: ["todo", "To Do", "In Progress", "Review"] };
+    else if (s === "done") query.status = { $in: ["done", "Done"] };
+    else if (ALL_STATUSES.includes(req.query.status)) query.status = req.query.status;
+  }
+
+  if (req.query.assignee) {
+    const a = String(req.query.assignee).trim().toLowerCase();
+    if (a === "unassigned") {
+      query.$and = [
+        ...(query.$and || []),
+        {
+          $or: [
+            { assigneeEmail: null },
+            { assigneeEmail: "" },
+            { assigneeName: { $regex: /^unassigned$/i } },
+          ],
+        },
+      ];
+    } else {
+      const escaped = a.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      query.$and = [
+        ...(query.$and || []),
+        {
+          $or: [
+            { assigneeEmail: a },
+            { assigneeName: { $regex: escaped, $options: "i" } },
+          ],
+        },
+      ];
+    }
+  }
+
+  if (req.query.search) {
+    const escaped = String(req.query.search).trim().slice(0, 100).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    query.$and = [
+      ...(query.$and || []),
+      {
+        $or: [
+          { text: { $regex: escaped, $options: "i" } },
+          { name: { $regex: escaped, $options: "i" } },
+          { assigneeName: { $regex: escaped, $options: "i" } },
+        ],
+      },
+    ];
+  }
+
+  const tasks = await Task.find(query)
+    .populate("meeting", "title date startsAt status attendees")
+    .populate("owner", "name email")
+    .populate("workspace", "name")
+    .sort({ createdAt: -1 });
+
+  return res.json({ tasks });
+}
+
+async function createTask(req, res) {
+  // If meetingId is provided without workspaceId, use the meeting task creator
+  if (req.body.meetingId && !req.body.workspaceId) {
+    req.params.meetingId = req.body.meetingId;
+    return createMeetingTask(req, res);
+  }
+
+  // Legacy workspace task creation flow
+  const {
+    name,
+    text,
+    workspaceId,
+    ownerId,
+    meetingId,
+    dueDate,
+    due,
+    priority = "Medium",
+    status = "todo",
+  } = req.body;
+  const taskLabel = typeof text === "string" && text.trim() ? text.trim() : name;
+
+  if (
+    typeof taskLabel !== "string" ||
+    !taskLabel.trim() ||
+    taskLabel.trim().length > 500 ||
+    !PRIORITIES.includes(priority) ||
+    !ALL_STATUSES.includes(status)
+  ) {
+    return res.status(400).json({ message: "Enter valid task details." });
+  }
+
+  let workspace = null;
+  let owner = null;
+  if (workspaceId) {
+    workspace = await Workspace.findById(workspaceId);
+    if (!workspace) {
+      return res.status(404).json({ message: "Workspace not found." });
+    }
+    const isMember = workspace.members.some((m) => m.user.equals(req.user.id));
+    if (req.user.role !== "Admin" && !isMember) {
+      return res.status(403).json({ message: "You do not have access to this workspace." });
+    }
+    owner = req.user.role === "Member" ? req.user.id : ownerId || null;
+  }
+
+  const task = await Task.create({
+    text: taskLabel.trim(),
+    name: taskLabel.trim(),
+    host: req.user.id,
+    workspace: workspace ? workspace._id : null,
+    owner,
+    meeting: meetingId && isValidObjectId(meetingId) ? meetingId : null,
+    createdBy: req.user.id,
+    due: typeof due === "string" ? due.trim() || null : dueDate || null,
+    dueDate: dueDate || null,
+    priority,
+    status: normalizeStatus(status),
+    assigneeName: req.body.assigneeName || "unassigned",
+    assigneeEmail: req.body.assigneeEmail || null,
+  });
+
+  await task.populate([
+    { path: "owner", select: "name email" },
+    { path: "workspace", select: "name" },
+    { path: "meeting", select: "title date startsAt status attendees" },
+  ]);
+  return res.status(201).json({ task });
+}
+
+async function updateTask(req, res) {
+  if (!Object.keys(req.body || {}).length) {
+    return res.status(400).json({ message: "Provide at least one task field to update." });
+  }
+  if (!isValidObjectId(req.params.taskId)) {
+    return res.status(400).json({ message: "Invalid task ID." });
+  }
+
+  const task = await Task.findById(req.params.taskId).populate("meeting");
+  if (!task) {
+    return res.status(404).json({ message: "Task not found." });
+  }
+
+  const userEmail = (req.user.email || "").trim().toLowerCase();
+  const isAssignedMember =
+    req.user.role === "Member" &&
+    ((task.assigneeEmail && task.assigneeEmail.toLowerCase() === userEmail) ||
+      (task.owner && task.owner.equals(req.user.id)));
+
+  const isHost =
+    req.user.role === "Admin" ||
+    (req.user.role === "Manager" &&
+      ((task.host && task.host.equals(req.user.id)) ||
+        (task.createdBy && task.createdBy.equals(req.user.id)) ||
+        (task.meeting && canManageMeeting(task.meeting, req.user))));
+
+  if (!isHost && !isAssignedMember) {
+    return res.status(403).json({ message: "You cannot update this task." });
+  }
+  if (!isHost && Object.keys(req.body).some((key) => key !== "status")) {
+    return res.status(403).json({ message: "Members can only update task completion status." });
+  }
+
+  const {
+    text,
+    name,
+    assigneeName,
+    assigneeEmail,
+    due,
+    dueDate,
+    sourceTimestamp,
+    priority,
+    status,
+  } = req.body;
+
+  if (text !== undefined || name !== undefined) {
+    const value = text !== undefined ? text : name;
+    if (typeof value !== "string" || !value.trim() || value.trim().length > 500) {
+      return res.status(400).json({ message: "Enter a valid task description." });
+    }
+    task.text = value.trim();
+    task.name = value.trim();
+  }
+
+  if (assigneeEmail !== undefined || assigneeName !== undefined) {
+    const resolved = resolveAssigneeFromMeeting(
+      task.meeting,
+      assigneeEmail !== undefined ? assigneeEmail : task.assigneeEmail,
+      assigneeName !== undefined ? assigneeName : task.assigneeName,
+    );
+    task.assigneeName = resolved.assigneeName;
+    task.assigneeEmail = resolved.assigneeEmail;
+  }
+
+  if (due !== undefined) {
+    task.due = due === null || due === "" ? null : String(due).trim().slice(0, 100);
+  }
+  if (dueDate !== undefined) {
+    task.dueDate = dueDate || null;
+  }
+  if (sourceTimestamp !== undefined) {
+    task.sourceTimestamp =
+      sourceTimestamp === null || sourceTimestamp === ""
+        ? null
+        : String(sourceTimestamp).trim().slice(0, 40);
+  }
+  if (priority !== undefined) {
+    if (!PRIORITIES.includes(priority)) {
+      return res.status(400).json({ message: "Choose a valid task priority." });
+    }
+    task.priority = priority;
+  }
+  if (status !== undefined) {
+    if (!ALL_STATUSES.includes(status)) {
+      return res.status(400).json({ message: "Choose a valid task status." });
+    }
+    task.status = normalizeStatus(status);
+  }
+
+  await task.save();
+  await task.populate([
+    { path: "owner", select: "name email" },
+    { path: "meeting", select: "title date startsAt status attendees" },
+  ]);
+  return res.json({ task });
+}
+
+async function deleteTask(req, res) {
+  if (!isValidObjectId(req.params.taskId)) {
+    return res.status(400).json({ message: "Invalid task ID." });
+  }
+  const task = await Task.findById(req.params.taskId).populate("meeting");
+  if (!task) {
+    return res.status(404).json({ message: "Task not found." });
+  }
+
+  const isHost =
+    (task.host && task.host.equals(req.user.id)) ||
+    (task.createdBy && task.createdBy.equals(req.user.id)) ||
+    (task.meeting && canManageMeeting(task.meeting, req.user)) ||
+    req.user.role === "Admin";
+
+  if (!isHost) {
+    return res.status(403).json({ message: "You do not have permission to delete this task." });
+  }
+  await task.deleteOne();
+  return res.status(204).end();
+}
+
+module.exports = {
+  listMeetingTasks,
+  createMeetingTask,
+  listTasks,
+  createTask,
+  updateTask,
+  deleteTask,
+};
