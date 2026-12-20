@@ -19,6 +19,7 @@ const userSchema = new mongoose.Schema(
     },
     jobTitle: { type: String, trim: true, maxlength: 100, default: "" },
     phone: { type: String, trim: true, maxlength: 40, default: "" },
+    avatar: { type: String, default: "", maxlength: 350000 },
     notifications: {
       meetingSummaries: { type: Boolean, default: true },
       taskDeadlines: { type: Boolean, default: true },

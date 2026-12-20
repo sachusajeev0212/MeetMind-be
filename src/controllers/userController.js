@@ -8,7 +8,7 @@ const VALID_ROLES = ["Admin", "Manager", "Member"];
 
 async function listUsers(req, res) {
   const users = await User.find({})
-    .select("_id name email role jobTitle phone createdAt updatedAt")
+    .select("_id name email role jobTitle phone avatar createdAt updatedAt")
     .sort({ createdAt: -1 });
 
   const [meetingCounts, taskCounts] = await Promise.all([
@@ -38,6 +38,7 @@ async function listUsers(req, res) {
       role: user.role,
       jobTitle: user.jobTitle || "",
       phone: user.phone || "",
+      avatar: user.avatar || "",
       createdAt: user.createdAt,
       meetingCount: meetingMap.get(String(user._id)) || 0,
       assignedTaskCount: taskMap.get(user.email.toLowerCase()) || 0,
@@ -91,6 +92,7 @@ async function updateUserRole(req, res) {
       role: user.role,
       jobTitle: user.jobTitle || "",
       phone: user.phone || "",
+      avatar: user.avatar || "",
       createdAt: user.createdAt,
     },
   });

@@ -18,7 +18,7 @@ const requireAuth = asyncHandler(async (req, res, next) => {
   }
 
   const user = await User.findById(payload.sub).select(
-    "_id name email role jobTitle phone notifications",
+    "_id name email role jobTitle phone avatar notifications",
   );
   if (!user) {
     return res.status(401).json({ message: "Your account is no longer available." });

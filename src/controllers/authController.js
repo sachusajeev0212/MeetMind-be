@@ -10,9 +10,13 @@ function publicUser(user) {
     role: user.role,
     jobTitle: user.jobTitle,
     phone: user.phone,
+    avatar: user.avatar || "",
     notifications: user.notifications,
   };
 }
+
+const VALID_AVATAR_REGEX = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_AVATAR_CHARS = 350000; // ~250 KB base64 (~185 KB image)
 
 function issueToken(user) {
   return jwt.sign({ sub: user.id }, process.env.JWT_SECRET, {
@@ -90,7 +94,7 @@ function currentUser(req, res) {
 }
 
 async function updateCurrentUser(req, res) {
-  const { name, jobTitle, phone, notifications } = req.body;
+  const { name, jobTitle, phone, avatar, notifications } = req.body;
   if (!Object.keys(req.body).length) {
     return res.status(400).json({ message: "Provide at least one profile field to update." });
   }
@@ -108,6 +112,24 @@ async function updateCurrentUser(req, res) {
         )))
   ) {
     return res.status(400).json({ message: "Enter valid profile details." });
+  }
+  if (avatar !== undefined) {
+    if (typeof avatar !== "string") {
+      return res.status(400).json({ message: "Invalid profile image format." });
+    }
+    if (avatar !== "") {
+      if (avatar.length > MAX_AVATAR_CHARS) {
+        return res.status(400).json({
+          message: "Profile image is too large. Choose a smaller image (under 250 KB after compression).",
+        });
+      }
+      if (!VALID_AVATAR_REGEX.test(avatar)) {
+        return res.status(400).json({
+          message: "Only PNG, JPG, WebP, or GIF image data URLs are allowed.",
+        });
+      }
+    }
+    req.user.avatar = avatar;
   }
 
   if (name !== undefined) req.user.name = name.trim();
