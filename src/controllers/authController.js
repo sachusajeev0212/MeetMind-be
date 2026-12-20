@@ -120,4 +120,41 @@ async function updateCurrentUser(req, res) {
   return res.json({ user: publicUser(req.user) });
 }
 
-module.exports = { register, login, currentUser, updateCurrentUser, publicUser };
+async function changePassword(req, res) {
+  const { currentPassword, newPassword } = req.body || {};
+  if (typeof currentPassword !== "string" || !currentPassword) {
+    return res.status(400).json({ message: "Enter your current password." });
+  }
+  if (
+    typeof newPassword !== "string" ||
+    newPassword.length < 10 ||
+    newPassword.length > 128
+  ) {
+    return res.status(400).json({
+      message: "New password must be between 10 and 128 characters.",
+    });
+  }
+  if (currentPassword === newPassword) {
+    return res.status(400).json({
+      message: "New password must be different from your current password.",
+    });
+  }
+
+  const user = await User.findById(req.user.id).select("+passwordHash");
+  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
+    return res.status(401).json({ message: "Current password is incorrect." });
+  }
+
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  await user.save();
+  return res.json({ message: "Password updated successfully." });
+}
+
+module.exports = {
+  register,
+  login,
+  currentUser,
+  updateCurrentUser,
+  changePassword,
+  publicUser,
+};

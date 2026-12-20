@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const bcrypt = require("bcryptjs");
 const User = require("../models/User");
 const Meeting = require("../models/Meeting");
 const Task = require("../models/Task");
@@ -95,4 +96,31 @@ async function updateUserRole(req, res) {
   });
 }
 
-module.exports = { listUsers, listUserDirectory, updateUserRole };
+async function resetUserPassword(req, res) {
+  const { userId } = req.params;
+  const { newPassword } = req.body || {};
+
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
+    return res.status(400).json({ message: "Invalid user ID." });
+  }
+  if (
+    typeof newPassword !== "string" ||
+    newPassword.length < 10 ||
+    newPassword.length > 128
+  ) {
+    return res.status(400).json({
+      message: "New password must be between 10 and 128 characters.",
+    });
+  }
+
+  const user = await User.findById(userId).select("+passwordHash");
+  if (!user) {
+    return res.status(404).json({ message: "User not found." });
+  }
+
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  await user.save();
+  return res.json({ message: `Password reset for ${user.name}.` });
+}
+
+module.exports = { listUsers, listUserDirectory, updateUserRole, resetUserPassword };

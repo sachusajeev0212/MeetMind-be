@@ -7,11 +7,13 @@ const {
   login,
   currentUser,
   updateCurrentUser,
+  changePassword,
 } = require("./controllers/authController");
 const {
   listUsers,
   listUserDirectory,
   updateUserRole,
+  resetUserPassword,
 } = require("./controllers/userController");
 const {
   listWorkspaces,
@@ -109,6 +111,7 @@ routes.post("/auth/register", asyncHandler(register));
 routes.post("/auth/login", asyncHandler(login));
 routes.get("/auth/me", requireAuth, asyncHandler(currentUser));
 routes.patch("/auth/me", requireAuth, asyncHandler(updateCurrentUser));
+routes.patch("/auth/password", requireAuth, asyncHandler(changePassword));
 
 routes.use(requireAuth);
 
@@ -121,6 +124,7 @@ routes.get("/dashboard", asyncHandler(getDashboard));
 routes.get("/users", requireRoles("Admin"), asyncHandler(listUsers));
 routes.get("/users/directory", requireRoles("Admin", "Manager"), asyncHandler(listUserDirectory));
 routes.patch("/users/:userId/role", requireRoles("Admin"), asyncHandler(updateUserRole));
+routes.patch("/users/:userId/password", requireRoles("Admin"), asyncHandler(resetUserPassword));
 
 // Workspaces
 routes.get("/workspaces", asyncHandler(listWorkspaces));
