@@ -368,6 +368,12 @@ async function transcribeMediaFile(filePath, { onStage } = {}) {
     }
   }
 
+  if (process.env.RENDER && !isGroqConfigured()) {
+    throw new Error(
+      "Video/audio transcription on Render Free requires GROQ_API_KEY (free at https://console.groq.com/keys). Add GROQ_API_KEY in Render Environment Variables to avoid 512 MB RAM crashes, or upload a .vtt/.txt transcript.",
+    );
+  }
+
   let wavPath = null;
   try {
     onStage?.("converting-audio");

@@ -11,6 +11,11 @@ let inferenceQueue = Promise.resolve();
 
 async function getTranscriber(onProgress) {
   if (isGroqConfigured()) return null;
+  if (process.env.RENDER) {
+    throw new Error(
+      "Live recording on Render Free requires GROQ_API_KEY (free at https://console.groq.com/keys). Add GROQ_API_KEY in Render Environment Variables to prevent out-of-memory restarts.",
+    );
+  }
   if (!transcriberPromise) {
     transcriberPromise = (async () => {
       const { pipeline } = await loadTransformers();

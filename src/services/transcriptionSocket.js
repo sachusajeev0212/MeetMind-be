@@ -162,7 +162,10 @@ function installTranscriptionSocket(io) {
         sessions.delete(socket.id);
         session = null;
         socket.emit("transcription:error", {
-          message: "Could not load the local Whisper model. Check your internet connection and backend logs.",
+          message:
+            error?.message && error.message.includes("GROQ_API_KEY")
+              ? error.message
+              : "Could not start transcription. Check GROQ_API_KEY (on Render) or backend logs.",
         });
       }
     });
