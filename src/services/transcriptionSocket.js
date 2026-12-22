@@ -3,6 +3,7 @@ const User = require("../models/User");
 const Workspace = require("../models/Workspace");
 const Meeting = require("../models/Meeting");
 const { LiveTranscriptionSession } = require("./localTranscription");
+const { formatSecondsToTimestamp } = require("./transcription");
 
 function installTranscriptionSocket(io) {
   io.use(async (socket, next) => {
@@ -65,13 +66,22 @@ function installTranscriptionSocket(io) {
         if (typeof requestedMeetingId !== "string") {
           return respond({ error: "A meeting ID is required." });
         }
-        const meeting = await Meeting.findById(requestedMeetingId).select("workspace");
+        const meeting = await Meeting.findById(requestedMeetingId).select("workspace owner createdBy");
         if (!meeting) return respond({ error: "Meeting not found." });
-        const workspace = await Workspace.findById(meeting.workspace).select("members");
-        const isMember = workspace && workspace.members.some(
-          (member) => member.user.equals(socket.user.id),
-        );
-        if (socket.user.role !== "Admin" && !isMember) {
+        if (socket.user.role === "Member") {
+          return respond({ error: "Only admins and managers can record meetings." });
+        }
+        const isOwner =
+          (meeting.owner && meeting.owner.equals(socket.user.id)) ||
+          (meeting.createdBy && meeting.createdBy.equals(socket.user.id));
+        let isWorkspaceMember = false;
+        if (meeting.workspace) {
+          const workspace = await Workspace.findById(meeting.workspace).select("members");
+          isWorkspaceMember = Boolean(
+            workspace && workspace.members.some((member) => member.user.equals(socket.user.id)),
+          );
+        }
+        if (socket.user.role !== "Admin" && !isOwner && !isWorkspaceMember) {
           return respond({ error: "You do not have access to this meeting." });
         }
         meetingId = meeting.id;
@@ -109,26 +119,30 @@ function installTranscriptionSocket(io) {
           });
         },
         onFinal: async ({ text, startMs }) => {
-          const result = await Meeting.updateOne(
-            { _id: recordingMeetingId },
-            {
-              $push: {
-                transcriptSegments: {
-                  $each: [{
-                    text,
-                    speaker: "",
-                    startMs,
-                    final: true,
-                  }],
-                  $slice: -1000,
-                },
-              },
-            },
+          const ts = formatSecondsToTimestamp((Number(startMs) || 0) / 1000);
+          const meetingDoc = await Meeting.findById(recordingMeetingId).select(
+            "transcript transcriptText transcriptSegments",
           );
-          if (result.matchedCount !== 1) {
+          if (!meetingDoc) {
             throw new Error("The meeting was removed before its transcript could be saved.");
           }
-          socket.emit("transcription:final", { text, startMs });
+          meetingDoc.transcriptSegments.push({
+            text,
+            speaker: "",
+            startMs,
+            timestamp: ts,
+            final: true,
+          });
+          if (meetingDoc.transcriptSegments.length > 1000) {
+            meetingDoc.transcriptSegments = meetingDoc.transcriptSegments.slice(-1000);
+          }
+          const line = `[${ts}] ${text}`;
+          const existing = (meetingDoc.transcript || meetingDoc.transcriptText || "").trim();
+          const combined = existing ? `${existing}\n${line}` : line;
+          meetingDoc.transcript = combined;
+          meetingDoc.transcriptText = combined;
+          await meetingDoc.save();
+          socket.emit("transcription:final", { text, startMs, timestamp: ts });
         },
         onError: (error) => {
           console.error("Local transcription failed:", error);
