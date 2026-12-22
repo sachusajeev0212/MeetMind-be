@@ -52,23 +52,38 @@ async function cleanupInterruptedRuns() {
 
 const app = express();
 const server = http.createServer(app);
-const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173")
+const DEFAULT_ORIGINS = [
+  "http://localhost:5173",
+  "https://meet-mind-fe.vercel.app",
+];
+const envOrigins = (process.env.CLIENT_URL || "")
   .split(",")
   .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
+const allowedOrigins = [...new Set([...DEFAULT_ORIGINS, ...envOrigins])];
 
 const corsOrigin = (origin, callback) => {
   // Allow non-browser requests (curl, health checks) and configured origins
-  if (!origin || allowedOrigins.includes(origin.replace(/\/+$/, ""))) {
+  if (!origin) return callback(null, true);
+  const normalized = origin.replace(/\/+$/, "");
+  if (allowedOrigins.includes(normalized)) {
     return callback(null, true);
   }
-  return callback(new Error(`Origin ${origin} is not allowed by CORS.`));
+  console.warn(`CORS blocked origin: ${origin} (allowed: ${allowedOrigins.join(", ")})`);
+  return callback(null, false);
 };
 
 app.set("trust proxy", 1);
 app.disable("x-powered-by");
-app.use(helmet());
-app.use(cors({ origin: corsOrigin }));
+app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
+app.use(
+  cors({
+    origin: corsOrigin,
+    methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    credentials: true,
+  }),
+);
 app.use(express.json({ limit: "1mb" }));
 app.use((req, res, next) => {
   if (!req.body) req.body = {};
