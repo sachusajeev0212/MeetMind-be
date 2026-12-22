@@ -12,7 +12,17 @@ if (ffmpegPath) {
 }
 
 const DEFAULT_ASR_MODEL = "Xenova/whisper-small.en";
+const DEFAULT_GROQ_WHISPER_MODEL = "whisper-large-v3-turbo";
+const GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
 const TARGET_SAMPLE_RATE = 16000;
+
+function isGroqConfigured() {
+  return Boolean((process.env.GROQ_API_KEY || "").trim());
+}
+
+function getGroqWhisperModel() {
+  return (process.env.GROQ_WHISPER_MODEL || DEFAULT_GROQ_WHISPER_MODEL).trim() || DEFAULT_GROQ_WHISPER_MODEL;
+}
 
 let transcriberPromise = null;
 let loadedModelName = null;
@@ -226,7 +236,138 @@ function runInWhisperQueue(task) {
   return job;
 }
 
+function convertToCompactMp3(inputPath) {
+  const outputPath = path.join(
+    os.tmpdir(),
+    `meetmind-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.mp3`,
+  );
+
+  return new Promise((resolve, reject) => {
+    ffmpeg(inputPath)
+      .noVideo()
+      .audioFrequency(TARGET_SAMPLE_RATE)
+      .audioChannels(1)
+      .audioCodec("libmp3lame")
+      .audioBitrate("32k")
+      .format("mp3")
+      .on("end", () => resolve(outputPath))
+      .on("error", (error) => {
+        fsp.unlink(outputPath).catch(() => {});
+        reject(new Error(`Failed to extract compressed audio with FFmpeg: ${error.message}`));
+      })
+      .save(outputPath);
+  });
+}
+
+async function transcribeWithGroqFile(audioPath, { filename = "audio.mp3", mimeType = "audio/mpeg" } = {}) {
+  const apiKey = (process.env.GROQ_API_KEY || "").trim();
+  const model = getGroqWhisperModel();
+  const fileBuffer = await fsp.readFile(audioPath);
+
+  if (fileBuffer.length > 24 * 1024 * 1024) {
+    throw new Error(
+      "Extracted audio exceeds Groq's 24 MB free upload limit. Upload a shorter recording or split it into parts.",
+    );
+  }
+
+  const form = new FormData();
+  form.append("file", new Blob([fileBuffer], { type: mimeType }), filename);
+  form.append("model", model);
+  form.append("response_format", "verbose_json");
+  form.append("language", "en");
+
+  const response = await fetch(GROQ_TRANSCRIBE_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(`Groq Whisper API failed (${response.status}): ${errText.slice(0, 300)}`);
+  }
+
+  const data = await response.json();
+  const rawSegments = Array.isArray(data?.segments) ? data.segments : [];
+  const segments = rawSegments
+    .map((seg) => {
+      const startSec = Number(seg.start) || 0;
+      const text = String(seg.text || "").trim();
+      if (!text) return null;
+      return {
+        text: text.slice(0, 5000),
+        speaker: "",
+        startMs: Math.round(startSec * 1000),
+        timestamp: formatSecondsToTimestamp(startSec),
+        final: true,
+      };
+    })
+    .filter(Boolean);
+
+  const transcript = segments.length
+    ? segments.map((seg) => `[${seg.timestamp}] ${seg.text}`).join("\n")
+    : String(data?.text || "").trim();
+
+  if (!transcript) {
+    throw new Error("Groq Whisper did not detect any speech in the uploaded file.");
+  }
+
+  return { transcript, segments };
+}
+
+async function transcribePcmBufferWithGroq(samplesFloat32) {
+  const apiKey = (process.env.GROQ_API_KEY || "").trim();
+  const model = getGroqWhisperModel();
+
+  const wav = new WaveFile();
+  const int16 = new Int16Array(samplesFloat32.length);
+  for (let i = 0; i < samplesFloat32.length; i += 1) {
+    const s = Math.max(-1, Math.min(1, samplesFloat32[i]));
+    int16[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+  }
+  wav.fromScratch(1, TARGET_SAMPLE_RATE, "16", int16);
+  const wavBuffer = Buffer.from(wav.toBuffer());
+
+  const form = new FormData();
+  form.append("file", new Blob([wavBuffer], { type: "audio/wav" }), "chunk.wav");
+  form.append("model", model);
+  form.append("response_format", "json");
+  form.append("language", "en");
+
+  const response = await fetch(GROQ_TRANSCRIBE_URL, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(`Groq live Whisper failed (${response.status}): ${errText.slice(0, 200)}`);
+  }
+  const data = await response.json();
+  return { text: String(data?.text || "").trim() };
+}
+
 async function transcribeMediaFile(filePath, { onStage } = {}) {
+  // Prefer free cloud Groq Whisper when configured (zero RAM usage on Render Free)
+  if (isGroqConfigured()) {
+    let mp3Path = null;
+    try {
+      onStage?.("converting-audio");
+      mp3Path = await convertToCompactMp3(filePath);
+      onStage?.("transcribing");
+      console.log(`[Whisper/Groq] Transcribing via ${getGroqWhisperModel()}...`);
+      const startedAt = Date.now();
+      const result = await transcribeWithGroqFile(mp3Path);
+      console.log(`[Whisper/Groq] Done in ${((Date.now() - startedAt) / 1000).toFixed(1)}s.`);
+      return result;
+    } finally {
+      if (mp3Path) {
+        await fsp.unlink(mp3Path).catch(() => {});
+      }
+    }
+  }
+
   let wavPath = null;
   try {
     onStage?.("converting-audio");
@@ -290,8 +431,12 @@ module.exports = {
   parseVtt,
   parseTxt,
   transcribeMediaFile,
+  transcribePcmBufferWithGroq,
   convertToWav16kMono,
+  convertToCompactMp3,
   decodeWavToFloat32,
   formatSecondsToTimestamp,
   getWhisperTranscriber,
+  isGroqConfigured,
+  getGroqWhisperModel,
 };

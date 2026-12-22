@@ -4,6 +4,7 @@ const User = require("../models/User");
 const Workspace = require("../models/Workspace");
 const { isGeminiConfigured, getGeminiModelName } = require("../services/ai");
 const { isSmtpConfigured } = require("../services/email");
+const { isGroqConfigured, getGroqWhisperModel } = require("../services/transcription");
 
 function maskEmail(email) {
   if (!email || !email.includes("@")) return "";
@@ -176,6 +177,9 @@ async function getSettingsStatus(req, res) {
       sendDelayMs: Number.parseInt(process.env.SMTP_SEND_DELAY_MS || "1200", 10) || 1200,
     },
     transcription: {
+      engine: isGroqConfigured() ? "groq" : "local",
+      groqConfigured: isGroqConfigured(),
+      groqModel: getGroqWhisperModel(),
       asrModel: (process.env.ASR_MODEL || "Xenova/whisper-small.en").trim(),
       maxUploadMb,
     },

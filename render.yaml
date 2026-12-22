@@ -21,6 +21,10 @@ services:
         value: "50"
       - key: ASR_MODEL
         value: Xenova/whisper-small.en
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_WHISPER_MODEL
+        value: whisper-large-v3-turbo
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

@@ -5,10 +5,12 @@ const OVERLAP_SECONDS = 1;
 const MIN_FINAL_SECONDS = 0.6;
 
 const loadTransformers = require("./modelCache");
+const { isGroqConfigured, transcribePcmBufferWithGroq } = require("./transcription");
 let transcriberPromise;
 let inferenceQueue = Promise.resolve();
 
 async function getTranscriber(onProgress) {
+  if (isGroqConfigured()) return null;
   if (!transcriberPromise) {
     transcriberPromise = (async () => {
       const { pipeline } = await loadTransformers();
@@ -30,6 +32,9 @@ async function getTranscriber(onProgress) {
 
 function transcribe(samples) {
   const job = inferenceQueue.then(async () => {
+    if (isGroqConfigured()) {
+      return transcribePcmBufferWithGroq(samples);
+    }
     const recognizer = await getTranscriber();
     return recognizer(samples);
   });
