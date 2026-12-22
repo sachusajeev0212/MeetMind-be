@@ -20,13 +20,57 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function isRateLimitError(error) {
+const DEFAULT_GROQ_LLM_MODEL = "llama-3.3-70b-versatile";
+const GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions";
+
+function isTransientAiError(error) {
   const status = error?.status || error?.response?.status;
   const message = String(error?.message || "");
   return (
     status === 429 ||
-    /429|rate limit|quota|resource[_\s]?exhausted|too many requests/i.test(message)
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504 ||
+    /429|503|500|502|504|rate limit|quota|resource[_\s]?exhausted|too many requests|high demand|overloaded|temporarily unavailable/i.test(
+      message,
+    )
   );
+}
+
+async function generateWithGroqFallback(prompt) {
+  const groqKey = (process.env.GROQ_API_KEY || "").trim();
+  if (!groqKey) return null;
+  const model = (process.env.GROQ_LLM_MODEL || DEFAULT_GROQ_LLM_MODEL).trim() || DEFAULT_GROQ_LLM_MODEL;
+
+  const response = await fetch(GROQ_CHAT_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${groqKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.2,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: "You are MeetMind AI. Always respond with valid JSON only." },
+        { role: "user", content: prompt },
+      ],
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    throw new Error(`Groq fallback AI failed (${response.status}): ${errText.slice(0, 250)}`);
+  }
+  const data = await response.json();
+  const text = data?.choices?.[0]?.message?.content;
+  if (typeof text !== "string" || !text.trim()) {
+    throw new Error("Groq fallback AI returned an empty response.");
+  }
+  console.log(`[AI] Used Groq free LLM fallback (${model}) after Gemini temporary error.`);
+  return text;
 }
 
 function extractRetryDelayMs(error, attempt) {
@@ -145,11 +189,19 @@ async function generateWithRateLimitRetry(model, prompt, maxRetries = 3) {
       return text;
     } catch (error) {
       lastError = error;
-      if (isRateLimitError(error) && attempt < maxRetries - 1) {
+      if (isTransientAiError(error) && attempt < maxRetries - 1) {
         const delayMs = extractRetryDelayMs(error, attempt);
-        console.warn(`Gemini rate limit (429). Retrying in ${Math.round(delayMs / 1000)}s (attempt ${attempt + 1}/${maxRetries})...`);
+        console.warn(`Gemini temporary error (429/503). Retrying in ${Math.round(delayMs / 1000)}s (attempt ${attempt + 1}/${maxRetries})...`);
         await sleep(delayMs);
         continue;
+      }
+      // If Gemini stays overloaded/rate-limited and GROQ_API_KEY is available, fall back seamlessly
+      if (isTransientAiError(error)) {
+        const fallbackText = await generateWithGroqFallback(prompt).catch((fbErr) => {
+          console.error("Groq fallback also failed:", fbErr.message);
+          return null;
+        });
+        if (fallbackText) return fallbackText;
       }
       throw error;
     }
