@@ -62,11 +62,13 @@ const envOrigins = (process.env.CLIENT_URL || "")
   .filter(Boolean);
 const allowedOrigins = [...new Set([...DEFAULT_ORIGINS, ...envOrigins])];
 
+const VERCEL_PREVIEW_PATTERN = /^https:\/\/meet-mind(?:-[a-z0-9-]+)?\.vercel\.app$/i;
+
 const corsOrigin = (origin, callback) => {
   // Allow non-browser requests (curl, health checks) and configured origins
   if (!origin) return callback(null, true);
   const normalized = origin.replace(/\/+$/, "");
-  if (allowedOrigins.includes(normalized)) {
+  if (allowedOrigins.includes(normalized) || VERCEL_PREVIEW_PATTERN.test(normalized)) {
     return callback(null, true);
   }
   console.warn(`CORS blocked origin: ${origin} (allowed: ${allowedOrigins.join(", ")})`);
